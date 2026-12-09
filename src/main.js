@@ -542,13 +542,14 @@ class WhatsAppElectron
 		instance.view.webContents.focus();
 	}
 
-	setViewBounds(id, bounds = null) {
-		bounds = bounds == null ? this.bounds : bounds;
+	setViewBounds(id) {
+		const [width, height] = this.window.getContentSize();
+
 		this.instances[id].view.setBounds({
-			x: 0 + Constants.offsets.view.x, 
-			y: 0 + Constants.offsets.view.y, 
-			width: bounds.width + Constants.offsets.view.width, 
-			height: bounds.height + Constants.offsets.view.height
+			x: 0,
+			y: 0,
+			width,
+			height
 		});
 	}
 
