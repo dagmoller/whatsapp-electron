@@ -20,6 +20,50 @@ for (const arg of process.argv)
 	}
 }
 
+// map whatsapp links (chat, draft, group invite) to web.whatsapp.com
+function linkToWebUrl(link)
+{
+	let url;
+	try { url = new URL(link); } catch (e) { return null; }
+
+	const web  = "https://web.whatsapp.com";
+	const q    = url.searchParams;
+	// whatsapp://chat/?code=X has host "chat"
+	const site = `${url.protocol}//${url.hostname.toLowerCase()}`;
+	const path = url.pathname.replace(/^\/+|\/+$/g, "");
+
+	let code = null, phone = null;
+	if (site == "whatsapp://chat")
+		code = q.get("code") || "";
+	else if (site == "https://chat.whatsapp.com")
+		code = path;
+	else if (site == "whatsapp://send" || (site == "https://api.whatsapp.com" && path == "send"))
+		phone = q.get("phone") || "";
+	else if (site == "https://wa.me")
+		phone = path;
+	else
+		return null;
+
+	// group invite
+	if (code != null)
+		return /^[A-Za-z0-9]{10,40}$/.test(code) ? `${web}/accept?code=${code}` : null;
+
+	// chat or draft, phone is optional
+	phone = phone.replace(/[\s+().-]/g, "");
+	if (phone != "" && !/^[0-9]{5,20}$/.test(phone))
+		return null;
+
+	const text   = q.get("text");
+	const params = [];
+	if (phone != "")
+		params.push(`phone=${phone}`);
+	if (text)
+		params.push(`text=${encodeURIComponent(text)}`);
+	const target = `${web}/send?${params.join("&")}`;
+	// web.whatsapp.com refuses requests over 64 KiB
+	return params.length && target.length <= 60000 ? target : null;
+}
+
 class WhatsAppElectron
 {
 	constructor() {
@@ -150,6 +194,7 @@ class WhatsAppElectron
 
 		if (this.accounts.length > 0)
 			this.setCurrentViewByIdx(0);
+		this.openLink(process.argv);
 
 		const menu = Menu.buildFromTemplate([
 			{label: "Show/Hide", click: () => { this.showHide(); }},
@@ -414,7 +459,8 @@ class WhatsAppElectron
 
 	createView(id, name) {
 		console.log(`WhatsApp Electron: Creating WebContentsView Instance for "${name} (${id})"`);
-		this.instances[id] = {id: id, name: name, unread: 0, view: null};
+		this.instances[id] = {id: id, name: name, unread: 0, view: null, startUrl: Constants.whatsapp.url, started: false};
+		const instance = this.instances[id];
 
 		const view = new WebContentsView({
 			webPreferences: {
@@ -490,7 +536,9 @@ class WhatsAppElectron
 				console.log(`WhatsApp Electron: WebContentsView Instance for "${name} (${id})" has finished loading, initializing it...`);
 				view.webContents.send(Constants.event.initWhatsAppInstance, {id: id, name: name, constants: Constants});
 			});
-			view.webContents.loadURL(Constants.whatsapp.url, { userAgent: Constants.whatsapp.userAgent });
+			// startUrl may be a link from openLink
+			view.webContents.loadURL(instance.startUrl, { userAgent: Constants.whatsapp.userAgent });
+			instance.started = true;
 		};
 		waitForConnection();
 		
@@ -525,6 +573,7 @@ class WhatsAppElectron
 	setCurrentView(id) {
 		//console.log("setCurrentView:", id);
 		const instance = this.instances[id];
+		this.currentId = id;
 
 		this.window.setTitle(`${Constants.appName} :: ${instance.name}`);
 		this.replaceView(instance.view);
@@ -588,6 +637,21 @@ class WhatsAppElectron
 		this.window.webContents.send(Constants.event.buildBadgeIcon, counter);
 	}
 
+	openLink(argv) {
+		const target   = argv.map(arg => linkToWebUrl(arg)).find(url => url != null);
+		const instance = this.instances[this.currentId];
+		// no link or no current account (none yet, or deleted)
+		if (target == null || instance == undefined)
+			return;
+
+		console.log(`WhatsApp Electron: Opening link in "${instance.name}"`);
+		// before the first load the link replaces the start url
+		if (!instance.started)
+			instance.startUrl = target;
+		else
+			instance.view.webContents.loadURL(target, { userAgent: Constants.whatsapp.userAgent });
+	}
+
 	showHide(hide = true) {
 		if (!this.window.isFocused())
 		{
@@ -634,8 +698,9 @@ app.whenReady().then(() => {
 	ws.init();
 });
 
-app.on('second-instance', () => {
+app.on('second-instance', (event, argv) => {
 	ws.showHide(false);
+	ws.openLink(argv);
 });
 
 app.on('window-all-closed', () => {
