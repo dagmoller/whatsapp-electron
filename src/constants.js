@@ -21,6 +21,8 @@ Constants.event.reloadWhatsAppInstance  = "reload-whatsapp-instance";
 Constants.event.updateUnreadMessages    = "update-unread-messages";
 Constants.event.newRendererNotification = "new-renderer-notification";
 Constants.event.fireNotificationClick   = "fire-notification-click";
+Constants.event.openPhoneChat           = "open-phone-chat";
+Constants.event.openPhoneChatFailed     = "open-phone-chat-failed";
 Constants.event.buildBadgeIcon          = "build-badge-icon";
 Constants.event.updateBadgeIcon         = "set-updated-badge-icon";
 

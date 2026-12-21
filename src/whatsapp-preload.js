@@ -82,6 +82,12 @@ class WhatsAppInstance
 			//console.log("Received Notification Click from Main...", tag);
 			this.openChat(tag);
 		});
+
+		// init can be received more than once for the same page, so the listener must not be duplicated
+		ipcRenderer.removeAllListeners(Constants.event.openPhoneChat);
+		ipcRenderer.on(Constants.event.openPhoneChat, (event, phone) => {
+			this.openPhoneChat(phone);
+		});
 	}
 
 	getId() {
@@ -175,6 +181,30 @@ class WhatsAppInstance
 
 		//await this.findModule("Cmd")[0].Cmd.openChatBottom(chat);
 		await this.findModule("Cmd")[0].Cmd.openChatBottom({chat: chat});
+	}
+
+	async openPhoneChat(phone) {
+		const open = async () => {
+			// resolves the real id of the number (ex: brazilian numbers with or without the 9th digit)
+			const wid    = this.findModule('createWid')[0].createWid(`${phone}@c.us`);
+			const result = await this.findModule('queryWidExists')[0].queryWidExists(wid);
+			if (!result || !result.wid)
+				throw new Error("number not found");
+			return result.wid._serialized;
+		};
+
+		let timer;
+		try {
+			const timeout = new Promise((resolve, reject) => {
+				timer = setTimeout(() => reject(new Error("timeout")), 8000);
+			});
+			await this.openChat(await Promise.race([open(), timeout]));
+		} catch (err) {
+			console.warn("Could not open chat by phone, falling back to url:", err);
+			ipcRenderer.send(Constants.event.openPhoneChatFailed, {id: this.id, phone: phone});
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	countUnread() {

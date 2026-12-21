@@ -1,7 +1,9 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, Tray, nativeImage, Notification, MenuItem, desktopCapturer, session, net } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, Tray, nativeImage, Notification, MenuItem, desktopCapturer, session, net, dialog } = require('electron');
 const Store = require('electron-store').default;
 const path  = require('node:path');
 const fs    = require('node:fs');
+
+const Protocol = require('./protocol');
 
 // Single Electron Instance
 if (!app.requestSingleInstanceLock()) {
@@ -100,6 +102,13 @@ class WhatsAppElectron
 							}
 						}
 					},
+					...(process.platform == "win32" ? [
+						{ type: 'separator' },
+						{
+							label: "Set as default app for whatsapp:// links",
+							click: () => { this.registerProtocol(); }
+						}
+					] : []),
 					{ type: 'separator' },
 					{
 						label: "Quit",
@@ -316,6 +325,12 @@ class WhatsAppElectron
 			this.setCurrentView(id);
 		});
 
+		// could not open the chat without reloading, let WhatsApp Web handle it by url
+		ipcMain.on(Constants.event.openPhoneChatFailed, (event, data) => {
+			if (this.instances[data.id] != undefined)
+				this.loadLink(data.id, {type: "send", phone: data.phone, text: null});
+		});
+
 		// screen share
 		ipcMain.handle(Constants.event.getShareSources, async () => {
 			const sources = await desktopCapturer.getSources({types: ["screen", "window"], thumbnailSize: {width: 400, height: 400}});
@@ -341,6 +356,60 @@ class WhatsAppElectron
 			this.setCurrentView(this.shareCurrent.id);
 			this.shareCurrent = null;
 		});
+
+		// app started by a link
+		const link = Protocol.fromArgv(process.argv);
+		if (link != null)
+			this.openLink(link);
+	}
+
+	registerProtocol() {
+		// portable builds run from a temporary directory, so register the original executable
+		const exe  = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+		const args = app.isPackaged ? [] : [app.getAppPath()];
+		const ok   = app.setAsDefaultProtocolClient("whatsapp", exe, args);
+
+		dialog.showMessageBox(this.window, {
+			type: ok ? "info" : "error",
+			title: Constants.appName,
+			message: ok ? "whatsapp:// links will now be opened by this app." : "Could not register this app for whatsapp:// links."
+		});
+	}
+
+	// Opens a link (see protocol.js) in the active account
+	openLink(link) {
+		this.showHide(false);
+
+		const id = this.instances[this.activeId] != undefined ? this.activeId : this.accounts[0]?.id;
+		if (id == undefined)
+		{
+			console.warn("WhatsApp Electron: No account available to open the link");
+			return;
+		}
+
+		console.log(`WhatsApp Electron: Opening "${link.type}" link on "${this.instances[id].name} (${id})"`);
+		this.setCurrentView(id);
+
+		const instance = this.instances[id];
+		if (!instance.online || instance.view.webContents.isLoadingMainFrame())
+		{
+			instance.pendingLink = link; // opened as soon as the page is loaded
+			return;
+		}
+		this.dispatchLink(id, link);
+	}
+
+	dispatchLink(id, link) {
+		// only a plain phone number can be opened without reloading the page
+		if (link.type == "send" && link.phone && !link.text)
+			this.instances[id].view.webContents.send(Constants.event.openPhoneChat, link.phone);
+		else
+			this.loadLink(id, link);
+	}
+
+	loadLink(id, link) {
+		this.instances[id].view.webContents.loadURL(Protocol.toWebUrl(link, Constants.whatsapp.url), { userAgent: Constants.whatsapp.userAgent })
+			.catch((err) => { console.error(`WhatsApp Electron: Failed to load link: ${err.code}`); });
 	}
 
 	quit() {
@@ -414,7 +483,7 @@ class WhatsAppElectron
 
 	createView(id, name) {
 		console.log(`WhatsApp Electron: Creating WebContentsView Instance for "${name} (${id})"`);
-		this.instances[id] = {id: id, name: name, unread: 0, view: null};
+		this.instances[id] = {id: id, name: name, unread: 0, view: null, online: false, pendingLink: null};
 
 		const view = new WebContentsView({
 			webPreferences: {
@@ -477,7 +546,8 @@ class WhatsAppElectron
 
 		const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-		async function waitForConnection(interval = 2500) {
+		const instance = this.instances[id];
+		const waitForConnection = async (interval = 2500) => {
 			if (!(await hasConnection())) {
 				view.webContents.loadFile("./src/offline.html");
 			}
@@ -489,8 +559,18 @@ class WhatsAppElectron
 			view.webContents.on("did-finish-load", () => {
 				console.log(`WhatsApp Electron: WebContentsView Instance for "${name} (${id})" has finished loading, initializing it...`);
 				view.webContents.send(Constants.event.initWhatsAppInstance, {id: id, name: name, constants: Constants});
+
+				const link = instance.pendingLink;
+				instance.pendingLink = null;
+				if (link != null)
+					this.dispatchLink(id, link);
 			});
-			view.webContents.loadURL(Constants.whatsapp.url, { userAgent: Constants.whatsapp.userAgent });
+
+			// a link received before the first load is opened directly
+			const link = instance.pendingLink;
+			instance.pendingLink = null;
+			instance.online      = true;
+			view.webContents.loadURL(link != null ? Protocol.toWebUrl(link, Constants.whatsapp.url) : Constants.whatsapp.url, { userAgent: Constants.whatsapp.userAgent });
 		};
 		waitForConnection();
 		
@@ -525,6 +605,7 @@ class WhatsAppElectron
 	setCurrentView(id) {
 		//console.log("setCurrentView:", id);
 		const instance = this.instances[id];
+		this.activeId  = id;
 
 		this.window.setTitle(`${Constants.appName} :: ${instance.name}`);
 		this.replaceView(instance.view);
@@ -634,8 +715,15 @@ app.whenReady().then(() => {
 	ws.init();
 });
 
-app.on('second-instance', () => {
-	ws.showHide(false);
+app.on('second-instance', (event, argv) => {
+	// whenReady: may be received while the first instance is still starting
+	app.whenReady().then(() => {
+		const link = Protocol.fromArgv(argv);
+		if (link != null)
+			ws.openLink(link);
+		else
+			ws.showHide(false);
+	});
 });
 
 app.on('window-all-closed', () => {
