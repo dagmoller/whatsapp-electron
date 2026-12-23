@@ -54,7 +54,7 @@ class WhatsAppElectron
 						enabled: true,
 						accelerator: "Alt+a",
 						click: () => {
-							this.removeViews();
+							this.hideViews();
 							this.window.setTitle(`${Constants.appName} :: Accounts`);
 						}
 					}
@@ -73,9 +73,9 @@ class WhatsAppElectron
 						label: 'Open Development Tool',
 						accelerator: "Ctrl+Shift+I",
 						click: () => {
-							const views = this.window.contentView.children;
-							if (views.length > 0)
-								views[views.length - 1].webContents.openDevTools();
+							const view = this.getVisibleView();
+							if (view != undefined)
+								view.webContents.openDevTools();
 							else
 								this.window.webContents.openDevTools();
 						}
@@ -84,10 +84,9 @@ class WhatsAppElectron
 						label: "Force Reload (instance)",
 						accelerator: "Ctrl+R",
 						click: () => {
-							const views = this.window.contentView.children;
-							if (views.length > 0)
+							const view = this.getVisibleView();
+							if (view != undefined)
 							{
-								const view = views[views.length - 1];
 								view.webContents.reload();
 								setTimeout(() => {
 									view.webContents.send(Constants.event.initWhatsAppInstance, {id: view._id, name: view._name, constants: Constants});
@@ -290,6 +289,8 @@ class WhatsAppElectron
 			this.accounts.splice(toDelete, 1);
 			this.store.set("accounts", this.accounts);
 			
+			// destroys the page, electron removes its view from the window
+			this.instances[id].view.webContents.close();
 			delete this.instances[id];
 			
 			this.menuTemplate[0].submenu.splice(toDelete + 2, 1);
@@ -475,9 +476,9 @@ class WhatsAppElectron
 		this.window.setTitle(`${Constants.appName} :: Accounts`);
 		
 		this.window.on("focus", () => {
-			const views = this.window.contentView.children;
-			if (views.length > 0)
-				views[views.length - 1].webContents.focus();
+			const view = this.getVisibleView();
+			if (view != undefined)
+				view.webContents.focus();
 		});
 	}
 
@@ -503,7 +504,7 @@ class WhatsAppElectron
 		view.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
 			desktopCapturer.getSources({types: ["screen", "window"]}).then((sources) => {
 				this.shareCurrent = {id: id, callback: callback};
-				this.removeViews();
+				this.hideViews();
 				this.window.webContents.executeJavaScript(`showScreenShareModal('${id}');`);
 			});
 		}, {useSystemPicker: true});
@@ -633,14 +634,21 @@ class WhatsAppElectron
 		});
 	}
 
-	removeViews() {
-		const views = this.window.contentView.children;
-		for (const view of views)
-			this.window.contentView.removeChildView(view);
+	getVisibleView() {
+		return this.window.contentView.children.find(view => view.getVisible());
+	}
+
+	// Views are hidden, never removed from the window: electron's menu bar remembers the last focused
+	// view and crashes the app (chromium CHECK) when restoring the focus to a view that was removed
+	hideViews() {
+		for (const view of this.window.contentView.children)
+			view.setVisible(false);
 	}
 	replaceView(view) {
-		this.removeViews();
-		this.window.contentView.addChildView(view);
+		this.hideViews();
+		if (!this.window.contentView.children.includes(view))
+			this.window.contentView.addChildView(view);
+		view.setVisible(true);
 	}
 
 	storeWindowBounds() {
